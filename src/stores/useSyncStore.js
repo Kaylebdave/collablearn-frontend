@@ -93,16 +93,30 @@ const applySyncResult = (item, record, replies) => {
       id: getRecordId(record, localId)
     })
   } else if (item.type === 'CREATE_REPLY') {
-    if (Array.isArray(replies)) {
-      useDiscussionStore.getState().updatePost({ id: payload.discussionId, replies })
-    }
-    useDiscussionStore.getState().updateSyncedReply(payload.discussionId, localId, {
+    const serverReplyId = getRecordId(record, localId)
+    const canonicalReply = {
       ...payload,
       ...record,
       localId,
-      id: getRecordId(record, localId),
+      id: serverReplyId,
       status: 'synced'
+    }
+    const serverReplies = Array.isArray(replies)
+      ? replies.map((reply) => {
+          const replyId = reply.id ?? reply._id
+          const sameServerId = replyId != null && record?.id != null && String(replyId) === String(record.id)
+          const sameContent = reply.content === payload.content && reply.author === payload.author
+          const replyTime = Date.parse(reply.createdAt || '')
+          const recordTime = Date.parse(record?.createdAt || payload.createdAt || '')
+          const sameRecentReply = sameContent && replyTime && recordTime && Math.abs(replyTime - recordTime) < 120000
+          return sameServerId || sameRecentReply || reply === record ? { ...reply, localId } : reply
+        })
+      : []
+    useDiscussionStore.getState().updatePost({
+      id: payload.discussionId,
+      replies: [...serverReplies, canonicalReply]
     })
+    useDiscussionStore.getState().updateSyncedReply(payload.discussionId, localId, canonicalReply)
   }
 }
 

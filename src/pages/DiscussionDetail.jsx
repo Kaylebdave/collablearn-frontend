@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { ArrowLeft, MessageSquare, Clock, Send } from 'lucide-react'
 import { getDiscussionById } from '../api/discussions'
@@ -43,6 +43,7 @@ function DiscussionDetail() {
   const [error, setError] = useState('')
   const [replyError, setReplyError] = useState('')
   const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
 
   const user = useAuthStore((state) => state.user)
   const connectivityOnline = useConnectivityStore((state) => state.isOnline)
@@ -95,7 +96,7 @@ function DiscussionDetail() {
 
   const handleReply = async (event) => {
     event.preventDefault()
-    if (!replyText.trim() || sending || !post) return
+    if (!replyText.trim() || sendingRef.current || !post) return
 
     const createdAt = new Date().toISOString()
     const localId = createLocalId()
@@ -119,6 +120,7 @@ function DiscussionDetail() {
       return
     }
     setReplyError('')
+    sendingRef.current = true
     setSending(true)
     addLocalReply(optimisticReply)
     setReplyText('')
@@ -133,6 +135,7 @@ function DiscussionDetail() {
       setReplySyncStatus(id, localId, 'failed')
       setReplyError(getResponseMessage(queueError, 'Unable to save reply for sync.'))
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
