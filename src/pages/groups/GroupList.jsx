@@ -22,7 +22,7 @@ const getMemberCount = (group) => Array.isArray(group.members) ? group.members.l
 function GroupList() {
   const user = useAuthStore((state) => state.user)
   const connectivityOnline = useConnectivityStore((state) => state.isOnline)
-  const isOnline = connectivityOnline || (typeof navigator !== 'undefined' && navigator.onLine)
+  const isOnline = connectivityOnline && (typeof navigator === 'undefined' || navigator.onLine)
   const groups = useGroupStore((state) => state.groups)
   const setGroups = useGroupStore((state) => state.setGroups)
   const addGroup = useGroupStore((state) => state.addGroup)
@@ -108,7 +108,9 @@ function GroupModal({ close, isOnline, user, onSaved, addGroup, enqueue, syncNow
       name: name.trim(),
       course: course.trim(),
       description: description.trim(),
-      members: user?.name?.trim() ? [user.name.trim()] : []
+      members: user?.name?.trim() ? [user.name.trim()] : [],
+      userId: user?.id,
+      createdAt: new Date().toISOString()
     }
     const nextErrors = Object.fromEntries(
       Object.entries(payload).filter(([field, value]) => field !== 'members' && !value).map(([field]) => [field, `${field[0].toUpperCase()}${field.slice(1)} is required.`])
@@ -118,10 +120,11 @@ function GroupModal({ close, isOnline, user, onSaved, addGroup, enqueue, syncNow
     if (Object.keys(nextErrors).length > 0) return
 
     setSaving(true)
-    const localGroup = addGroup(payload, false)
+    const localId = globalThis.crypto?.randomUUID?.() || `group-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const localGroup = addGroup({ ...payload, id: localId, localId }, false)
     let wasQueued = false
     try {
-      enqueue('CREATE_GROUP', payload, localGroup.id)
+      enqueue('CREATE_GROUP', payload, localId)
       wasQueued = true
     } catch (queueError) {
       setGroupSyncStatus(localGroup.id, 'failed')

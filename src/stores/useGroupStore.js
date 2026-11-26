@@ -1,5 +1,24 @@
 import { create } from 'zustand'
 
+const getGroupId = (group) => group.id ?? group._id
+
+const sameGroup = (first, second) => {
+  const firstId = getGroupId(first)
+  const secondId = getGroupId(second)
+  const sameId = firstId != null && secondId != null && String(firstId) === String(secondId)
+  const sameLocalId = first.localId != null && second.localId != null && String(first.localId) === String(second.localId)
+  return sameId || sameLocalId
+}
+
+const uniqueGroups = (groups) => groups.reduce((unique, group) => {
+  const normalizedGroup = { ...group, id: getGroupId(group) }
+  const existingIndex = unique.findIndex((candidate) => sameGroup(candidate, normalizedGroup))
+  if (existingIndex < 0) return [...unique, normalizedGroup]
+  return unique.map((candidate, index) => index === existingIndex
+    ? { ...candidate, ...normalizedGroup }
+    : candidate)
+}, [])
+
 const mergePendingItems = (existingItems = [], incomingItems = []) => {
   const merged = Array.isArray(incomingItems) ? [...incomingItems] : []
   existingItems
@@ -26,14 +45,12 @@ const useGroupStore = create((set) => ({
   setGroups: (groups) => set((state) => {
     const normalizedGroups = groups.map((group) => ({ ...group, id: group.id ?? group._id }))
     const remoteIds = new Set(normalizedGroups.map((group) => String(group.id)))
-    const pendingGroups = state.groups.filter((group) =>
-      (group.status === 'pending' || group.localOnly) && !remoteIds.has(String(group.id))
-    )
+    const pendingGroups = state.groups.filter((group) => group.status !== 'synced' && !remoteIds.has(String(group.id)))
     return {
-      groups: [
+      groups: uniqueGroups([
         ...normalizedGroups.map((group) => ({ ...group, status: 'synced', localOnly: false })),
         ...pendingGroups
-      ]
+      ])
     }
   }),
 
@@ -57,29 +74,36 @@ const useGroupStore = create((set) => ({
   }),
 
   addGroup: (groupData, isOnline) => {
+    const id = groupData.id ?? groupData._id ?? groupData.localId ?? Date.now()
     const newGroup = {
       ...groupData,
-      id: groupData.id ?? groupData._id ?? Date.now(),
+      id,
+      localId: groupData.localId ?? id,
       members: groupData.members || [],
       resources: groupData.resources || [],
       status: isOnline ? 'synced' : 'pending',
       localOnly: true
     }
 
-    set((state) => ({
-      groups: [newGroup, ...state.groups]
-    }))
+    set((state) => ({ groups: uniqueGroups([newGroup, ...state.groups]) }))
     return newGroup
   },
 
   updateSyncedGroup: (localId, backendGroup) => set((state) => {
-    const exists = state.groups.some((group) => String(group.id) === String(localId))
+    const serverId = backendGroup.id ?? backendGroup._id ?? localId
+    const existing = state.groups.find((group) =>
+      String(group.localId ?? group.id) === String(localId) || String(getGroupId(group)) === String(serverId)
+    )
+    const syncedGroup = {
+      ...existing,
+      ...backendGroup,
+      id: serverId,
+      localId,
+      status: 'synced',
+      localOnly: false
+    }
     return {
-      groups: exists
-        ? state.groups.map((group) => String(group.id) === String(localId)
-            ? { ...group, ...backendGroup, status: 'synced', localOnly: true }
-            : group)
-          : [{ ...backendGroup, status: 'synced', localOnly: true }, ...state.groups]
+      groups: uniqueGroups([syncedGroup, ...state.groups.filter((group) => group !== existing)])
     }
   }),
 
