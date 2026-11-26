@@ -55,7 +55,9 @@ const restoreQueuedItem = (item) => {
     }
   } else if (item.type === 'CREATE_REPLY') {
     const store = useDiscussionStore.getState()
-    if (!store.localReplies.some((reply) => String(reply.localId) === String(localId))) {
+    const existingReply = store.localReplies.find((reply) => String(reply.localId) === String(localId))
+    if (existingReply?.status === 'synced') return
+    if (!existingReply) {
       store.addLocalReply({ ...payload, localId, status: 'pending' })
     }
   }
@@ -93,30 +95,19 @@ const applySyncResult = (item, record, replies) => {
       id: getRecordId(record, localId)
     })
   } else if (item.type === 'CREATE_REPLY') {
-    const serverReplyId = getRecordId(record, localId)
     const canonicalReply = {
       ...payload,
       ...record,
       localId,
-      id: serverReplyId,
+      id: getRecordId(record, localId),
       status: 'synced'
     }
-    const serverReplies = Array.isArray(replies)
-      ? replies.map((reply) => {
-          const replyId = reply.id ?? reply._id
-          const sameServerId = replyId != null && record?.id != null && String(replyId) === String(record.id)
-          const sameContent = reply.content === payload.content && reply.author === payload.author
-          const replyTime = Date.parse(reply.createdAt || '')
-          const recordTime = Date.parse(record?.createdAt || payload.createdAt || '')
-          const sameRecentReply = sameContent && replyTime && recordTime && Math.abs(replyTime - recordTime) < 120000
-          return sameServerId || sameRecentReply || reply === record ? { ...reply, localId } : reply
-        })
-      : []
-    useDiscussionStore.getState().updatePost({
-      id: payload.discussionId,
-      replies: [...serverReplies, canonicalReply]
-    })
-    useDiscussionStore.getState().updateSyncedReply(payload.discussionId, localId, canonicalReply)
+    useDiscussionStore.getState().replaceLocalReplyWithServer(
+      payload.discussionId,
+      localId,
+      canonicalReply,
+      Array.isArray(replies) ? replies : []
+    )
   }
 }
 
@@ -167,6 +158,16 @@ const useSyncStore = create((set, get) => ({
         if (currentRunId !== syncRunId) break
         const item = readSyncQueue().find((candidate) => candidate.id === queuedItem.id)
         if (!item || !['pending', 'failed', 'syncing'].includes(item.status)) continue
+        if (item.type === 'CREATE_REPLY') {
+          const localReply = useDiscussionStore.getState().localReplies.find((reply) =>
+            String(reply.localId) === String(item.payload.localId)
+          )
+          if (localReply?.status === 'synced') {
+            removeSyncItem(item.id)
+            set({ queue: readSyncQueue() })
+            continue
+          }
+        }
 
         updateSyncItem(item.id, { status: 'syncing', error: undefined })
         set({ queue: readSyncQueue() })

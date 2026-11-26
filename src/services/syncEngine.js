@@ -1,6 +1,7 @@
 import { createCourse } from '../api/courses'
 import { createDiscussion, createDiscussionReply } from '../api/discussions'
 import { createGroup } from '../api/groups'
+import { extractCreatedReply } from '../utils/discussionReplies'
 
 const unwrapResponse = (response, entity) =>
   response?.[entity] || response?.data?.[entity] || response?.data || response
@@ -17,20 +18,9 @@ export const sendSyncItem = async (item) => {
         author: payload.author,
         userId: payload.userId
       })
-      const data = response?.data ?? response
-      const replies = Array.isArray(data?.replies)
-        ? data.replies
-        : Array.isArray(data?.data?.replies) ? data.data.replies : null
-      const record = data?.reply || data?.data?.reply || replies?.find((reply) =>
-        reply.content === payload.content && reply.author === payload.author
-      ) || (data?.id || data?._id ? data : {})
+      const { record, replies } = extractCreatedReply(response, { ...payload, localId })
       return {
-        record: {
-          ...record,
-          content: record.content ?? payload.content,
-          author: record.author ?? payload.author,
-          discussionId: payload.discussionId
-        },
+        record,
         replies,
         localId
       }

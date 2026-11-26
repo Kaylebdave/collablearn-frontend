@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { ArrowLeft, MessageSquare, Clock, Send } from 'lucide-react'
-import { getDiscussionById } from '../api/discussions'
+import { createDiscussionReply, getDiscussionById } from '../api/discussions'
 import useAuthStore from '../stores/useAuthStore'
 import useDiscussionStore from '../stores/useDiscussionStore'
 import useConnectivityStore from '../stores/useConnectivityStore'
 import useSyncStore from '../stores/useSyncStore'
+import { extractCreatedReply, dedupeReplies } from '../utils/discussionReplies'
 import './DiscussionDetail.css'
 
 const getDiscussion = (response) => response?.discussion || response?.data?.discussion || response?.data || response
@@ -15,22 +16,6 @@ const getResponseMessage = (requestError, fallback) => {
   const responseData = requestError?.response?.data
   if (typeof responseData === 'string') return responseData
   return responseData?.message || responseData?.error || requestError?.message || fallback
-}
-
-const mergeVisibleReplies = (serverReplies, localReplies) => {
-  const visibleReplies = [...serverReplies]
-  localReplies.forEach((localReply) => {
-    const localId = localReply.id ?? localReply._id
-    const serverIndex = localId == null ? -1 : visibleReplies.findIndex((serverReply) =>
-      String(serverReply.id ?? serverReply._id) === String(localId)
-    )
-    if (serverIndex < 0) {
-      visibleReplies.push(localReply)
-    } else {
-      visibleReplies[serverIndex] = { ...visibleReplies[serverIndex], ...localReply }
-    }
-  })
-  return visibleReplies
 }
 
 const createLocalId = () => globalThis.crypto?.randomUUID?.() || `reply-${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -47,20 +32,20 @@ function DiscussionDetail() {
 
   const user = useAuthStore((state) => state.user)
   const connectivityOnline = useConnectivityStore((state) => state.isOnline)
-  const isOnline = connectivityOnline || (typeof navigator !== 'undefined' && navigator.onLine)
+  const isOnline = connectivityOnline && (typeof navigator === 'undefined' || navigator.onLine)
   const enqueue = useSyncStore((state) => state.enqueue)
-  const syncNow = useSyncStore((state) => state.syncNow)
   const posts = useDiscussionStore((state) => state.posts)
   const updatePost = useDiscussionStore((state) => state.updatePost)
   const localReplies = useDiscussionStore((state) => state.localReplies)
   const addLocalReply = useDiscussionStore((state) => state.addLocalReply)
   const setReplySyncStatus = useDiscussionStore((state) => state.setReplySyncStatus)
+  const replaceLocalReplyWithServer = useDiscussionStore((state) => state.replaceLocalReplyWithServer)
 
   const post = posts.find((candidate) => String(candidate.id) === String(id))
-  const displayedReplies = mergeVisibleReplies(
-    post?.replies || [],
-    localReplies.filter((reply) => String(reply.discussionId) === String(id))
-  )
+  const displayedReplies = dedupeReplies([
+    ...(post?.replies || []),
+    ...localReplies.filter((reply) => String(reply.discussionId) === String(id))
+  ], id)
 
   useEffect(() => {
     if (!isOnline || !user?.id) return undefined
@@ -106,7 +91,6 @@ function DiscussionDetail() {
       userId: user?.id
     }
     const optimisticReply = {
-      id: localId,
       localId,
       discussionId: id,
       content: requestPayload.content,
@@ -125,15 +109,32 @@ function DiscussionDetail() {
     addLocalReply(optimisticReply)
     setReplyText('')
     try {
-      enqueue('CREATE_REPLY', {
-        discussionId: id,
-        ...requestPayload,
-        createdAt
-      }, localId)
-      if (isOnline) await syncNow()
-    } catch (queueError) {
+      const payload = { discussionId: id, ...requestPayload, createdAt }
+      if (!isOnline) {
+        enqueue('CREATE_REPLY', payload, localId)
+        return
+      }
+
+      const response = await createDiscussionReply(id, requestPayload)
+      const { record, replies } = extractCreatedReply(response, { ...optimisticReply, ...payload })
+      replaceLocalReplyWithServer(id, localId, record, replies || [])
+    } catch (requestError) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        try {
+          enqueue('CREATE_REPLY', {
+            discussionId: id,
+            ...requestPayload,
+            createdAt
+          }, localId)
+          return
+        } catch (queueError) {
+          setReplyError(getResponseMessage(queueError, 'Unable to save reply for sync.'))
+        }
+      } else {
+        setReplyText(requestPayload.content)
+        setReplyError(getResponseMessage(requestError, 'Unable to send reply.'))
+      }
       setReplySyncStatus(id, localId, 'failed')
-      setReplyError(getResponseMessage(queueError, 'Unable to save reply for sync.'))
     } finally {
       sendingRef.current = false
       setSending(false)
@@ -207,10 +208,10 @@ function DiscussionDetail() {
               No replies yet. Be the first to reply.
             </div>
           ) : (
-            displayedReplies.map((reply, index) => {
+            displayedReplies.map((reply) => {
               const keyBase = String(reply.id ?? reply._id ?? reply.localId ?? `${reply.author || 'reply'}-${reply.createdAt || reply.time || 'unknown'}`)
               return (
-              <div key={`${keyBase}-${index}`} className="reply-card">
+              <div key={keyBase} className="reply-card">
                 <div className="reply-header">
                   <strong>{getAuthorName(reply.author)}</strong>
                   <span>{reply.time}</span>

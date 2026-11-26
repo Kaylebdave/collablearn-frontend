@@ -1,26 +1,11 @@
 import { create } from 'zustand'
+import { dedupeReplies } from '../utils/discussionReplies'
 
 const sortReplies = (replies) => [...replies].sort((first, second) => {
   const firstCreatedAt = Date.parse(first.createdAt || '') || 0
   const secondCreatedAt = Date.parse(second.createdAt || '') || 0
   return firstCreatedAt - secondCreatedAt
 })
-
-const sameReply = (first, second) => {
-  const firstId = first.id ?? first._id
-  const secondId = second.id ?? second._id
-  const sameId = firstId != null && secondId != null && String(firstId) === String(secondId)
-  const sameLocalId = first.localId != null && second.localId != null && String(first.localId) === String(second.localId)
-  return sameId || sameLocalId
-}
-
-const uniqueReplies = (replies) => replies
-  .map((reply) => ({ ...reply, id: reply.id ?? reply._id }))
-  .reduce((unique, reply) => {
-    const existingIndex = unique.findIndex((candidate) => sameReply(candidate, reply))
-    if (existingIndex < 0) return [...unique, reply]
-    return unique.map((candidate, index) => index === existingIndex ? { ...candidate, ...reply } : candidate)
-  }, [])
 
 const upsertLocalReply = (localReplies, localId, reply) => {
   const index = localReplies.findIndex((candidate) => String(candidate.localId) === String(localId))
@@ -41,7 +26,7 @@ const useDiscussionStore = create((set, get) => ({
     const normalizedPosts = posts.map((post) => ({ ...post, id: post.id ?? post._id }))
     const remoteIds = new Set(normalizedPosts.map((post) => String(post.id)))
     const mergedPosts = normalizedPosts.map((post) => {
-      const serverReplies = uniqueReplies(post.replies || [])
+      const serverReplies = dedupeReplies(post.replies || [], post.id)
       return {
         ...post,
         status: 'synced',
@@ -62,10 +47,10 @@ const useDiscussionStore = create((set, get) => ({
   updatePost: (updatedPost) => set((state) => {
     const normalizedPost = { ...updatedPost, id: updatedPost.id ?? updatedPost._id }
     const existingPost = state.posts.find((post) => String(post.id) === String(normalizedPost.id))
-    const serverReplies = uniqueReplies([
+    const serverReplies = dedupeReplies([
       ...(existingPost?.replies || []),
       ...(normalizedPost.replies || [])
-    ])
+    ], normalizedPost.id)
     const nextPost = {
       ...existingPost,
       ...normalizedPost,
@@ -93,12 +78,41 @@ const useDiscussionStore = create((set, get) => ({
     }
   }),
 
+  replaceLocalReplyWithServer: (postId, localId, serverReply = {}, serverReplies = []) => set((state) => {
+    const existing = state.localReplies.find((reply) => String(reply.localId) === String(localId))
+    const canonicalReply = {
+      ...existing,
+      ...serverReply,
+      id: serverReply.id ?? serverReply._id ?? existing?.id ?? localId,
+      localId,
+      discussionId: postId,
+      status: 'synced'
+    }
+    const localReplies = existing
+      ? upsertLocalReply(state.localReplies, localId, canonicalReply)
+      : [...state.localReplies, canonicalReply]
+
+    return {
+      localReplies,
+      posts: state.posts.map((post) => String(post.id) === String(postId)
+        ? {
+            ...post,
+            replies: sortReplies(dedupeReplies([
+              ...(post.replies || []),
+              ...serverReplies,
+              canonicalReply
+            ], postId))
+          }
+        : post)
+    }
+  }),
+
   addPost: (postData, isOnline = false) => {
     const newPost = {
       ...postData,
       id: postData.id ?? postData._id ?? Date.now(),
       author: postData.author || 'You',
-      replies: uniqueReplies(postData.replies || []),
+      replies: dedupeReplies(postData.replies || [], postData.id ?? postData._id),
       time: postData.time || 'Just now',
       status: isOnline ? 'synced' : 'pending',
       localOnly: true
@@ -114,7 +128,7 @@ const useDiscussionStore = create((set, get) => ({
       ...existingPost,
       ...backendPost,
       id,
-      replies: uniqueReplies([...(existingPost?.replies || []), ...(backendPost.replies || [])]),
+      replies: dedupeReplies([...(existingPost?.replies || []), ...(backendPost.replies || [])], id),
       status: 'synced',
       localOnly: false
     }
@@ -129,10 +143,7 @@ const useDiscussionStore = create((set, get) => ({
     posts: state.posts.map((post) => String(post.id) === String(localId) ? { ...post, status } : post)
   })),
 
-  updateSyncedReply: (postId, localId, serverReply) => get().markReplySynced(localId, {
-    ...serverReply,
-    discussionId: postId
-  }),
+  updateSyncedReply: (postId, localId, serverReply) => get().replaceLocalReplyWithServer(postId, localId, serverReply),
 
   setReplySyncStatus: (postId, localId, status) => set((state) => ({
     localReplies: state.localReplies.map((reply) => String(reply.localId) === String(localId)
