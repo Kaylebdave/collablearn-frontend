@@ -16,6 +16,16 @@ const replaceDiscussionIdInReplyQueue = (localDiscussionId, serverDiscussionId) 
   writeSyncQueue(queue)
 }
 
+const replaceLocalGroupIdInJoinQueue = (localGroupId, serverGroupId) => {
+  if (String(localGroupId) === String(serverGroupId)) return
+  const queue = readSyncQueue().map((item) =>
+    item.type === 'JOIN_GROUP' && String(item.payload.groupId) === String(localGroupId)
+      ? { ...item, payload: { ...item.payload, groupId: serverGroupId } }
+      : item
+  )
+  writeSyncQueue(queue)
+}
+
 const getRequestUrl = (error) => {
   const { baseURL, url } = error?.config || {}
   if (!url) return undefined
@@ -60,6 +70,42 @@ const restoreQueuedItem = (item) => {
     const store = useGroupStore.getState()
     if (!store.groups.some((group) => String(group.id) === String(localId))) {
       store.addGroup({ ...payload, id: localId }, false)
+    } else {
+      store.setGroupSyncStatus(localId, item.status === 'failed' ? 'failed' : 'pending')
+    }
+  } else if (item.type === 'JOIN_GROUP') {
+    const store = useGroupStore.getState()
+    const group = store.groups.find((candidate) => String(candidate.id ?? candidate._id) === String(payload.groupId))
+    if (!group) return
+    const savedUser = typeof localStorage === 'undefined'
+      ? null
+      : JSON.parse(localStorage.getItem('collablearn_user') || 'null')
+    const existingMember = (group.members || []).some((member) =>
+      String(member?.localId) === String(localId) ||
+      String(member?.userId ?? member?.id ?? member?._id) === String(payload.userId)
+    )
+    if (!existingMember) {
+      store.updateGroup({
+        ...group,
+        members: [...(group.members || []), {
+          id: payload.userId ?? localId,
+          userId: payload.userId,
+          localId,
+          name: savedUser?.name || 'You',
+          role: 'Member',
+          status: item.status === 'failed' ? 'failed' : 'pending'
+        }],
+        membersPending: true,
+        localChangesPending: true
+      })
+    } else {
+      store.setGroupMembershipSyncStatus(
+        payload.groupId,
+        localId,
+        payload.userId,
+        item.status === 'failed' ? 'failed' : 'pending',
+        item.error
+      )
     }
   } else if (item.type === 'CREATE_GROUP_POST') {
     const store = useGroupStore.getState()
@@ -105,6 +151,14 @@ const updateEntityStatus = (item, status, error) => {
     useGroupStore.getState().setGroupSyncStatus(localId, status)
   } else if (item.type === 'CREATE_GROUP_POST') {
     useGroupStore.getState().setGroupPostSyncStatus(item.payload.groupId, localId, status, error)
+  } else if (item.type === 'JOIN_GROUP') {
+    useGroupStore.getState().setGroupMembershipSyncStatus(
+      item.payload.groupId,
+      localId,
+      item.payload.userId,
+      status,
+      error
+    )
   } else if (item.type === 'CREATE_REPLY') {
     useDiscussionStore.getState().setReplySyncStatus(discussionId, localId, status)
   }
@@ -129,11 +183,20 @@ const applySyncResult = (item, record, replies) => {
     useDiscussionStore.getState().updateSyncedPost(localId, { ...payload, ...record, id: serverId })
     if (String(serverId) !== String(localId)) replaceDiscussionIdInReplyQueue(localId, serverId)
   } else if (item.type === 'CREATE_GROUP') {
-    useGroupStore.getState().updateSyncedGroup(localId, {
+    const serverGroup = {
       ...payload,
       ...record,
       id: getRecordId(record, localId)
-    })
+    }
+    useGroupStore.getState().updateSyncedGroup(localId, serverGroup)
+    replaceLocalGroupIdInJoinQueue(localId, serverGroup.id)
+  } else if (item.type === 'JOIN_GROUP') {
+    useGroupStore.getState().applySyncedGroupMembership(
+      payload.groupId,
+      localId,
+      payload.userId,
+      record
+    )
   } else if (item.type === 'CREATE_GROUP_POST') {
     useGroupStore.getState().replaceSyncedGroupPost(payload.groupId, localId, {
       ...payload,
@@ -190,6 +253,7 @@ const useSyncStore = create((set, get) => ({
         CREATE_DISCUSSION: 'Discussion',
         CREATE_REPLY: 'Reply',
         CREATE_GROUP: 'Study Group',
+        JOIN_GROUP: 'Join Study Group',
         CREATE_GROUP_POST: 'Group Post'
       }[item.type],
       title: item.payload.course?.title || item.payload.course?.name || item.payload.title || item.payload.name || item.payload.content || 'Pending item'

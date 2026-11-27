@@ -1,6 +1,6 @@
 import { createCourse, enrollInCourse } from '../api/courses'
 import { createDiscussion, createDiscussionReply } from '../api/discussions'
-import { createGroup, createGroupPost } from '../api/groups'
+import { createGroup, createGroupPost, getGroupById, joinGroup } from '../api/groups'
 import { extractCreatedReply } from '../utils/discussionReplies'
 
 const unwrapResponse = (response, entity) =>
@@ -46,6 +46,17 @@ export const sendSyncItem = async (item) => {
     case 'CREATE_GROUP': {
       const response = await createGroup(payload)
       return { record: unwrapResponse(response, 'group'), localId }
+    }
+    case 'JOIN_GROUP': {
+      const response = await joinGroup(payload.groupId, { userId: payload.userId })
+      let record = unwrapResponse(response, 'group')
+      try {
+        const detail = await getGroupById(payload.groupId)
+        record = unwrapResponse(detail, 'group')
+      } catch {
+        // The join is already accepted; keep the response and reconcile on the next detail load.
+      }
+      return { record, localId }
     }
     case 'CREATE_GROUP_POST': {
       const response = await createGroupPost(payload.groupId, {

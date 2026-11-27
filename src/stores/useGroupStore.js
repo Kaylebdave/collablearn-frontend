@@ -19,6 +19,35 @@ const getPostKeys = (post) => [post.localId, post.id, post._id]
   .filter((key) => key != null)
   .map(String)
 
+const getMemberIdentity = (member) => {
+  if (typeof member === 'string') return { ids: [], name: member.trim().toLowerCase() }
+  return {
+    ids: [member?.userId, member?.user?.id, member?.user?._id, member?.id, member?._id]
+      .filter((id) => id != null)
+      .map(String),
+    name: String(member?.name ?? member?.user?.name ?? '').trim().toLowerCase()
+  }
+}
+
+const mergeGroupMembers = (...memberLists) => memberLists.reduce((merged, members) => {
+  if (!Array.isArray(members)) return merged
+  members.forEach((member) => {
+    const identity = getMemberIdentity(member)
+    const index = merged.findIndex((candidate) => {
+      const candidateIdentity = getMemberIdentity(candidate)
+      const sameId = identity.ids.some((id) => candidateIdentity.ids.includes(id))
+      const sameNameWithoutBothIds = (!identity.ids.length || !candidateIdentity.ids.length) &&
+        identity.name && identity.name === candidateIdentity.name
+      return sameId || sameNameWithoutBothIds
+    })
+    if (index < 0) merged.push(member)
+    else merged[index] = typeof member === 'object' && typeof merged[index] === 'object'
+      ? { ...merged[index], ...member }
+      : member
+  })
+  return merged
+}, [])
+
 export const mergeGroupPosts = (...postLists) => postLists.reduce((merged, posts) => {
   const postList = Array.isArray(posts) ? posts : []
   postList.forEach((post) => {
@@ -116,6 +145,7 @@ const mergePendingItems = (existingItems = [], incomingItems = []) => {
 
 const hasPendingGroupChanges = (group) => Boolean(
   group.membersPending ||
+  group.members?.some((member) => ['pending', 'syncing', 'failed'].includes(member?.status)) ||
   group.resources?.some((item) => ['pending', 'syncing', 'failed'].includes(item.status)) ||
   group.posts?.some((item) => ['pending', 'syncing', 'failed'].includes(item.status))
 )
@@ -153,11 +183,17 @@ const useGroupStore = create((set) => ({
       groups: uniqueGroups([
         ...normalizedGroups.map((group) => {
           const existing = state.groups.find((candidate) => String(getGroupId(candidate)) === String(group.id))
+          const pendingMembers = (existing?.members || []).filter((member) =>
+            ['pending', 'syncing', 'failed'].includes(member?.status)
+          )
           return {
             ...existing,
             ...group,
             status: 'synced',
             localOnly: false,
+            members: mergeGroupMembers(group.members, pendingMembers),
+            membersPending: pendingMembers.length > 0,
+            localChangesPending: pendingMembers.length > 0 || existing?.localChangesPending,
             posts: mergeGroupPosts(
               group.posts,
               getCachedPostsForGroup(group.id),
@@ -286,13 +322,17 @@ const useGroupStore = create((set) => ({
     const existing = state.groups.find((group) =>
       String(group.localId ?? group.id) === String(localId) || String(getGroupId(group)) === String(serverId)
     )
+    const members = mergeGroupMembers(existing?.members, backendGroup.members)
     const syncedGroup = {
       ...existing,
       ...backendGroup,
       id: serverId,
       localId,
+      members,
+      membersPending: false,
       status: 'synced',
-      localOnly: false
+      localOnly: false,
+      localChangesPending: hasPendingGroupChanges({ ...existing, ...backendGroup, members })
     }
     return {
       groups: uniqueGroups([syncedGroup, ...state.groups.filter((group) => group !== existing)])
@@ -300,7 +340,58 @@ const useGroupStore = create((set) => ({
   }),
 
   setGroupSyncStatus: (localId, status) => set((state) => ({
-    groups: state.groups.map((group) => String(group.id) === String(localId) ? { ...group, status } : group)
+    groups: state.groups.map((group) => String(group.id) === String(localId)
+      ? {
+          ...group,
+          status,
+          localChangesPending: status === 'synced' ? hasPendingGroupChanges(group) : true
+        }
+      : group)
+  })),
+
+  setGroupMembershipSyncStatus: (groupId, localId, userId, status, error) => set((state) => ({
+    groups: state.groups.map((group) => {
+      if (String(getGroupId(group)) !== String(groupId)) return group
+      const members = (group.members || []).map((member) => {
+        const matchesLocalId = String(member?.localId) === String(localId)
+        const matchesUser = userId != null && String(member?.userId ?? member?.id ?? member?._id) === String(userId)
+        if (!matchesLocalId && !matchesUser) return member
+        if (status === 'synced') {
+          const syncedMember = { ...member }
+          delete syncedMember.localId
+          delete syncedMember.status
+          delete syncedMember.error
+          return syncedMember
+        }
+        return { ...member, status, error: error || undefined }
+      })
+      const nextGroup = { ...group, members, membersPending: status !== 'synced' }
+      return { ...nextGroup, localChangesPending: status === 'synced' ? hasPendingGroupChanges(nextGroup) : true }
+    })
+  })),
+
+  applySyncedGroupMembership: (groupId, localId, userId, serverGroup) => set((state) => ({
+    groups: state.groups.map((group) => {
+      if (String(getGroupId(group)) !== String(groupId)) return group
+      const members = mergeGroupMembers(group.members, serverGroup?.members).map((member) => {
+        const matchesLocalId = String(member?.localId) === String(localId)
+        const matchesUser = userId != null && String(member?.userId ?? member?.id ?? member?._id) === String(userId)
+        if (!matchesLocalId && !matchesUser) return member
+        const syncedMember = { ...member }
+        delete syncedMember.localId
+        delete syncedMember.status
+        delete syncedMember.error
+        return syncedMember
+      })
+      const nextGroup = {
+        ...group,
+        ...(serverGroup && typeof serverGroup === 'object' ? serverGroup : {}),
+        id: serverGroup?.id ?? serverGroup?._id ?? group.id,
+        members,
+        membersPending: false
+      }
+      return { ...nextGroup, localChangesPending: hasPendingGroupChanges(nextGroup) }
+    })
   })),
 }))
 

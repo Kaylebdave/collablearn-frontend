@@ -35,6 +35,8 @@ const getMember = (member, index) => {
   if (!member || typeof member !== 'object') return null
   return {
     id: member.id || member._id || `${member.name || 'member'}-${index}`,
+    userId: member.userId ?? member.user?.id ?? member.user?._id,
+    localId: member.localId,
     name: member.name || member.email || 'Unknown member',
     role: member.role || 'Member',
     status: member.status
@@ -55,20 +57,32 @@ function GroupDetail() {
   const updateGroup = useGroupStore((state) => state.updateGroup)
   const upsertGroup = useGroupStore((state) => state.upsertGroup)
   const replaceSyncedGroupPost = useGroupStore((state) => state.replaceSyncedGroupPost)
+  const setGroupMembershipSyncStatus = useGroupStore((state) => state.setGroupMembershipSyncStatus)
   const enqueue = useSyncStore((state) => state.enqueue)
+  const syncNow = useSyncStore((state) => state.syncNow)
   const queue = useSyncStore((state) => state.queue)
   const restoreQueuedItems = useSyncStore((state) => state.restoreQueuedItems)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [postText, setPostText] = useState('')
   const [isPosting, setIsPosting] = useState(false)
+  const [isJoining, setIsJoining] = useState(false)
   const [resourceTitle, setResourceTitle] = useState('')
   const [resourceFile, setResourceFile] = useState(null)
   const [showResourceForm, setShowResourceForm] = useState(false)
   const group = groups.find((item) => String(item.id) === String(id))
   const members = group ? getMembers(group) : []
   const currentUserName = user?.name?.trim() || ''
-  const isMember = members.some((member) => member.name.toLowerCase() === currentUserName.toLowerCase())
+  const currentUserId = user?.id == null ? null : String(user.id)
+  const isMember = members.some((member) =>
+    (currentUserId != null && String(member.userId ?? member.id) === currentUserId) ||
+    member.name.toLowerCase() === currentUserName.toLowerCase()
+  )
+  const isJoinPending = queue.some((item) =>
+    item.type === 'JOIN_GROUP' && String(item.payload.groupId) === String(id) &&
+    String(item.payload.userId) === String(user?.id) && item.status !== 'synced'
+  ) || members.some((member) => member.status === 'pending' && currentUserId != null &&
+    String(member.userId ?? member.id) === currentUserId)
   const resources = group && Array.isArray(group.resources) ? group.resources : []
   const posts = mergeGroupPosts(group?.posts)
   const hasQueuedGroupPosts = queue.some((item) =>
@@ -117,15 +131,45 @@ function GroupDetail() {
     })
   }
 
-  const handleMembership = () => {
+  const handleMembership = async () => {
     if (!currentUserName) {
       setError('Sign in with a name before joining this group.')
       return
     }
-    const nextMembers = isMember
-      ? members.filter((member) => member.name.toLowerCase() !== currentUserName.toLowerCase())
-      : [...members, { id: getLocalId('local-member'), name: currentUserName, role: 'Member', status: 'pending' }]
-    updateLocalGroup({ members: nextMembers })
+    if (isJoining || isJoinPending) return
+    if (isMember) {
+      updateLocalGroup({ members: members.filter((member) =>
+        String(member.userId ?? member.id) !== String(user?.id) && member.name.toLowerCase() !== currentUserName.toLowerCase()
+      ) })
+      return
+    }
+    if (user?.id == null) {
+      setError('Sign in before joining this group.')
+      return
+    }
+    setError('')
+    setIsJoining(true)
+    const localId = getLocalId('local-join')
+    updateLocalGroup({
+      members: [...members, {
+        id: user.id,
+        userId: user.id,
+        localId,
+        name: currentUserName,
+        role: 'Member',
+        status: 'pending'
+      }]
+    })
+    try {
+      enqueue('JOIN_GROUP', { groupId: id, userId: user.id }, localId)
+      if (isOnline) await syncNow()
+    } catch (queueError) {
+      const message = getErrorMessage(queueError, 'Unable to save this join request for sync.')
+      setGroupMembershipSyncStatus(id, localId, user.id, 'failed', message)
+      setError(message)
+    } finally {
+      setIsJoining(false)
+    }
   }
 
   const handleResourceUpload = (event) => {
@@ -218,7 +262,7 @@ function GroupDetail() {
           <h2>{group.name || 'Untitled group'}</h2>
           <div className="hero-stats"><span><Users size={14} />{memberCount} members</span><span><FileText size={14} />{resourceCount} resources</span></div>
         </div>
-        <button className="join-btn hero-action" type="button" onClick={handleMembership} aria-pressed={isMember}>{isMember ? <UserMinus size={16} /> : <UserPlus size={16} />}{isMember ? 'Leave group' : 'Join group'}</button>
+        <button className="join-btn hero-action" type="button" onClick={handleMembership} aria-pressed={isMember} disabled={isJoining || isJoinPending}>{isJoinPending ? <Clock size={16} /> : isMember ? <UserMinus size={16} /> : <UserPlus size={16} />}{isJoinPending ? 'Join pending' : isJoining ? 'Joining...' : isMember ? 'Leave group' : 'Join group'}</button>
       </section>
 
       <section className="detail-section description-section"><h3>About this group</h3><p>{group.description || 'No description available yet.'}</p></section>

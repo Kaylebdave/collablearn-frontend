@@ -30,6 +30,22 @@
   @apply flex-1 bg-transparent outline-none text-sm text-slate-700 placeholder:text-slate-400;
 }
 
+.group-tabs {
+  @apply flex gap-2 border-b border-slate-200;
+}
+
+.group-tabs button {
+  @apply flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-slate-500;
+}
+
+.group-tabs button[aria-selected="true"] {
+  @apply border-blue-700 text-blue-700;
+}
+
+.group-tabs button span {
+  @apply rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600;
+}
+
 /* Groups List */
 .groups-list {
   @apply space-y-3;
