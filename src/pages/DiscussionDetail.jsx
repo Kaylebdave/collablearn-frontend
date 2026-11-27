@@ -7,6 +7,7 @@ import useDiscussionStore from '../stores/useDiscussionStore'
 import useConnectivityStore from '../stores/useConnectivityStore'
 import useSyncStore from '../stores/useSyncStore'
 import { extractCreatedReply, dedupeReplies } from '../utils/discussionReplies'
+import { isNetworkFailure } from '../services/syncEngine'
 import './DiscussionDetail.css'
 
 const getDiscussion = (response) => response?.discussion || response?.data?.discussion || response?.data || response
@@ -119,13 +120,15 @@ function DiscussionDetail() {
       const { record, replies } = extractCreatedReply(response, { ...optimisticReply, ...payload })
       replaceLocalReplyWithServer(id, localId, record, replies || [])
     } catch (requestError) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isNetworkFailure(requestError)) {
         try {
           enqueue('CREATE_REPLY', {
             discussionId: id,
             ...requestPayload,
             createdAt
           }, localId)
+          setReplySyncStatus(id, localId, 'pending')
+          setReplyError('Connection failed. Reply saved and will sync when you are back online.')
           return
         } catch (queueError) {
           setReplyError(getResponseMessage(queueError, 'Unable to save reply for sync.'))

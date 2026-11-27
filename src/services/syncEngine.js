@@ -1,4 +1,4 @@
-import { createCourse } from '../api/courses'
+import { createCourse, enrollInCourse } from '../api/courses'
 import { createDiscussion, createDiscussionReply } from '../api/discussions'
 import { createGroup } from '../api/groups'
 import { extractCreatedReply } from '../utils/discussionReplies'
@@ -26,7 +26,12 @@ export const sendSyncItem = async (item) => {
       }
     }
     case 'CREATE_COURSE': {
-      const response = await createCourse(payload)
+      const userId = payload.userId ?? payload.tutorId
+      const response = await createCourse({ ...payload, userId }, userId)
+      return { record: unwrapResponse(response, 'course'), localId }
+    }
+    case 'ENROLL_COURSE': {
+      const response = await enrollInCourse(payload.courseId, payload.userId)
       return { record: unwrapResponse(response, 'course'), localId }
     }
     case 'CREATE_DISCUSSION': {
@@ -49,7 +54,17 @@ export const sendSyncItem = async (item) => {
 
 export const isNetworkFailure = (error) => {
   if (error?.response) return false
-  return ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(error?.code) ||
-    error?.message === 'Network Error' ||
+  const networkErrorCodes = [
+    'ERR_NETWORK',
+    'ERR_NAME_NOT_RESOLVED',
+    'ERR_INTERNET_DISCONNECTED',
+    'ECONNABORTED',
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ETIMEDOUT'
+  ]
+  return networkErrorCodes.includes(error?.code) ||
+    /ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|ERR_NETWORK|failed to fetch|network error|fetch failed|name not resolved/i.test(error?.message || '') ||
     (typeof navigator !== 'undefined' && !navigator.onLine)
 }

@@ -1,13 +1,19 @@
+import { useEffect } from 'react'
 import { RefreshCw, Clock, CheckCircle2, MessageSquare, Users, BookOpen, Reply, AlertCircle } from 'lucide-react'
 import useSyncStore from '../stores/useSyncStore'
 import useConnectivityStore from '../stores/useConnectivityStore'
 import './SyncQueue.css'
 
 function SyncQueue() {
-  const isOnline = useConnectivityStore((state) => state.isOnline)
+  const connectivityOnline = useConnectivityStore((state) => state.isOnline)
+  const isOnline = typeof navigator === 'undefined' ? connectivityOnline : navigator.onLine
   useSyncStore((state) => state.queue)
   const { getPendingItems, syncAll, isSyncing, lastSynced } = useSyncStore()
   const pendingItems = getPendingItems()
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine) void syncAll()
+  }, [syncAll])
 
   const handleSyncNow = () => {
     if (!isOnline || isSyncing) return

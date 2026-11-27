@@ -43,6 +43,14 @@ const restoreQueuedItem = (item) => {
     if (!store.courses.some((course) => String(course.id) === String(localId))) {
       store.addCourse({ ...payload, id: localId }, false)
     }
+  } else if (item.type === 'ENROLL_COURSE') {
+    const store = useCourseStore.getState()
+    const courseId = payload.courseId ?? localId
+    if (!store.courses.some((course) => String(course.id) === String(courseId))) {
+      store.addCourse({ ...payload.course, id: courseId, userId: payload.userId }, false)
+    } else {
+      store.setCourseSyncStatus(courseId, 'pending')
+    }
   } else if (item.type === 'CREATE_DISCUSSION') {
     const store = useDiscussionStore.getState()
     if (!store.posts.some((post) => String(post.id) === String(localId))) {
@@ -65,7 +73,7 @@ const restoreQueuedItem = (item) => {
 
 const updateEntityStatus = (item, status) => {
   const { localId, discussionId } = item.payload
-  if (item.type === 'CREATE_COURSE') {
+  if (['CREATE_COURSE', 'ENROLL_COURSE'].includes(item.type)) {
     useCourseStore.getState().setCourseSyncStatus(localId, status)
   } else if (item.type === 'CREATE_DISCUSSION') {
     useDiscussionStore.getState().setPostSyncStatus(localId, status)
@@ -83,6 +91,12 @@ const applySyncResult = (item, record, replies) => {
       ...payload,
       ...record,
       id: getRecordId(record, localId)
+    })
+  } else if (item.type === 'ENROLL_COURSE') {
+    useCourseStore.getState().updateSyncedCourse(localId, {
+      ...(payload.course || {}),
+      ...record,
+      id: getRecordId(record, payload.courseId ?? localId)
     })
   } else if (item.type === 'CREATE_DISCUSSION') {
     const serverId = getRecordId(record, localId)
@@ -138,11 +152,12 @@ const useSyncStore = create((set, get) => ({
       ...item,
       label: {
         CREATE_COURSE: 'Course',
+        ENROLL_COURSE: 'Course Enrollment',
         CREATE_DISCUSSION: 'Discussion',
         CREATE_REPLY: 'Reply',
         CREATE_GROUP: 'Study Group'
       }[item.type],
-      title: item.payload.title || item.payload.name || item.payload.content || 'Pending item'
+      title: item.payload.course?.title || item.payload.course?.name || item.payload.title || item.payload.name || item.payload.content || 'Pending item'
     })),
 
   syncNow: async () => {
@@ -156,6 +171,7 @@ const useSyncStore = create((set, get) => ({
 
       for (const queuedItem of queuedItems) {
         if (currentRunId !== syncRunId) break
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break
         const item = readSyncQueue().find((candidate) => candidate.id === queuedItem.id)
         if (!item || !['pending', 'failed', 'syncing'].includes(item.status)) continue
         if (item.type === 'CREATE_REPLY') {
@@ -187,13 +203,15 @@ const useSyncStore = create((set, get) => ({
             requestPayload: getRequestPayload(item, error),
             message: error?.response?.data?.message || error?.response?.data?.error || error?.message
           })
-          const failed = Boolean(error?.response) || isNetworkFailure(error)
+          const networkFailure = isNetworkFailure(error)
+          const status = networkFailure ? 'pending' : error?.response ? 'failed' : 'pending'
           updateSyncItem(item.id, {
-            status: failed ? 'failed' : 'pending',
-            error: failed ? error?.response?.data?.message || error?.message || 'Unable to sync this item.' : undefined
+            status,
+            error: error?.response?.data?.message || error?.response?.data?.error || error?.message || 'Unable to sync this item.'
           })
-          updateEntityStatus(item, failed ? 'failed' : 'pending')
+          updateEntityStatus(item, status)
           set({ queue: readSyncQueue() })
+          if (networkFailure) break
           continue
         }
 

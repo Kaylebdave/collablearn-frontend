@@ -5,6 +5,8 @@ import { browseCourses, enrollInCourse, getCourses } from '../../api/courses'
 import useAuthStore from '../../stores/useAuthStore'
 import useConnectivityStore from '../../stores/useConnectivityStore'
 import useCourseStore from '../../stores/useCourseStore'
+import useSyncStore from '../../stores/useSyncStore'
+import { isNetworkFailure } from '../../services/syncEngine'
 import './Courses.css'
 
 const getCourseList = (response) => {
@@ -24,8 +26,29 @@ function StudentCourses() {
   const userId = useAuthStore((state) => state.user?.id)
   const courses = useCourseStore((state) => state.courses)
   const setCourses = useCourseStore((state) => state.setCourses)
+  const addCourse = useCourseStore((state) => state.addCourse)
+  const setCourseSyncStatus = useCourseStore((state) => state.setCourseSyncStatus)
+  const enqueue = useSyncStore((state) => state.enqueue)
   const connectivityOnline = useConnectivityStore((state) => state.isOnline)
   const isOnline = connectivityOnline || (typeof navigator !== 'undefined' && navigator.onLine)
+
+  const queueEnrollment = (course, courseId) => {
+    const localCourse = courses.find((item) => String(item.id ?? item._id) === String(courseId))
+    if (localCourse) {
+      setCourseSyncStatus(courseId, 'pending')
+    } else {
+      addCourse({ ...course, id: courseId, userId }, false)
+    }
+    enqueue('ENROLL_COURSE', {
+      courseId,
+      userId,
+      course: { ...course, id: courseId },
+      createdAt: new Date().toISOString()
+    }, courseId)
+    setBrowseCoursesList((current) => current.filter((item) => String(item.id ?? item._id) !== String(courseId)))
+    setSuccess(`You joined ${course.title || course.name || 'the course'}. It will sync when your connection returns.`)
+    setTab('mine')
+  }
 
   useEffect(() => {
     if (!isOnline || !userId) return
@@ -73,7 +96,23 @@ function StudentCourses() {
     setError('')
     setSuccess('')
     try {
-      const response = await enrollInCourse(courseId, userId)
+      if (!isOnline) {
+        queueEnrollment(course, courseId)
+        return
+      }
+
+      let response
+      try {
+        response = await enrollInCourse(courseId, userId)
+      } catch (requestError) {
+        if (isNetworkFailure(requestError)) {
+          queueEnrollment(course, courseId)
+        } else {
+          setError(requestError.response?.data?.message || requestError.response?.data?.error || 'Unable to join this course. Please try again.')
+        }
+        return
+      }
+
       const enrolledCourse = response?.course || response?.data?.course || course
       const [myCoursesResult, browseResult] = await Promise.allSettled([
         getCourses(userId),
@@ -94,8 +133,6 @@ function StudentCourses() {
       }
       setSuccess(`You joined ${course.title || course.name || 'the course'}.`)
       setTab('mine')
-    } catch (requestError) {
-      setError(requestError.response?.data?.message || requestError.response?.data?.error || 'Unable to join this course. Please try again.')
     } finally {
       setJoiningId(null)
     }
