@@ -18,7 +18,7 @@ export const readSyncQueue = () => {
       let payload = item.type === 'CREATE_REPLY' && item.payload?.data
         ? { ...item.payload.data, discussionId: item.payload.discussionId }
         : item.payload
-      if (['CREATE_DISCUSSION', 'CREATE_REPLY', 'CREATE_GROUP'].includes(item.type) && payload?.userId == null && ownerUserId) {
+      if (['CREATE_DISCUSSION', 'CREATE_REPLY', 'CREATE_GROUP', 'CREATE_GROUP_POST'].includes(item.type) && payload?.userId == null && ownerUserId) {
         payload = { ...payload, userId: ownerUserId }
       }
       const { entityId, ...queueItem } = item

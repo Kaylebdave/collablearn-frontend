@@ -13,13 +13,16 @@ import {
   UserPlus,
   Users
 } from 'lucide-react'
-import { getGroupById } from '../api/groups'
+import { createGroupPost, getGroupById } from '../api/groups'
 import useAuthStore from '../stores/useAuthStore'
 import useConnectivityStore from '../stores/useConnectivityStore'
 import useGroupStore from '../stores/useGroupStore'
+import useSyncStore from '../stores/useSyncStore'
+import { isNetworkFailure } from '../services/syncEngine'
 import './GroupDetail.css'
 
 const getGroup = (response) => response?.group || response?.data?.group || response?.data || response
+const getGroupPost = (response) => response?.post || response?.groupPost || response?.data?.post || response?.data?.groupPost || response?.data || response
 
 const getErrorMessage = (requestError, fallback) => {
   const responseData = requestError?.response?.data
@@ -50,9 +53,14 @@ function GroupDetail() {
   const isOnline = connectivityOnline || (typeof navigator !== 'undefined' && navigator.onLine)
   const groups = useGroupStore((state) => state.groups) || []
   const updateGroup = useGroupStore((state) => state.updateGroup)
+  const replaceSyncedGroupPost = useGroupStore((state) => state.replaceSyncedGroupPost)
+  const removeGroupPost = useGroupStore((state) => state.removeGroupPost)
+  const enqueue = useSyncStore((state) => state.enqueue)
+  const restoreQueuedItems = useSyncStore((state) => state.restoreQueuedItems)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [postText, setPostText] = useState('')
+  const [isPosting, setIsPosting] = useState(false)
   const [resourceTitle, setResourceTitle] = useState('')
   const [resourceFile, setResourceFile] = useState(null)
   const [showResourceForm, setShowResourceForm] = useState(false)
@@ -76,7 +84,10 @@ function GroupDetail() {
         .then((response) => {
           const remoteGroup = getGroup(response)
           if (!remoteGroup || typeof remoteGroup !== 'object') throw new Error('Invalid group response')
-          if (active) updateGroup(remoteGroup)
+          if (active) {
+            updateGroup(remoteGroup)
+            restoreQueuedItems()
+          }
         })
         .catch((requestError) => {
           console.warn('Failed to load group details', {
@@ -90,7 +101,7 @@ function GroupDetail() {
         })
     })
     return () => { active = false }
-  }, [id, isOnline, updateGroup])
+  }, [id, isOnline, restoreQueuedItems, updateGroup])
 
   const updateLocalGroup = (changes) => {
     if (!group) return
@@ -131,8 +142,9 @@ function GroupDetail() {
     event.currentTarget.reset()
   }
 
-  const handlePost = (event) => {
+  const handlePost = async (event) => {
     event.preventDefault()
+    if (isPosting) return
     if (!currentUserName) {
       setError('Sign in with a name before posting.')
       return
@@ -143,10 +155,44 @@ function GroupDetail() {
     }
     if (!postText.trim()) return
     setError('')
+    const localId = getLocalId('local-post')
+    const content = postText.trim()
+    const userId = user?.id
+    const createdAt = new Date().toISOString()
     updateLocalGroup({
-      posts: [...posts, { id: getLocalId('local-post'), author: currentUserName, content: postText.trim(), time: 'Just now', localOnly: true, status: 'pending' }]
+      posts: [...posts, { id: localId, localId, groupId: id, userId, content, author: currentUserName, createdAt, time: 'Just now', localOnly: true, status: 'pending' }]
     })
     setPostText('')
+    setIsPosting(true)
+
+    const payload = { groupId: id, content, userId, author: currentUserName, createdAt }
+    try {
+      if (!isOnline) {
+        enqueue('CREATE_GROUP_POST', payload, localId)
+        return
+      }
+      try {
+        const response = await createGroupPost(id, payload)
+        const serverPost = getGroupPost(response)
+        replaceSyncedGroupPost(id, localId, {
+          ...payload,
+          ...(serverPost && typeof serverPost === 'object' ? serverPost : {}),
+          id: serverPost?.id ?? serverPost?._id ?? localId
+        })
+      } catch (requestError) {
+        if (isNetworkFailure(requestError)) {
+          enqueue('CREATE_GROUP_POST', payload, localId)
+          return
+        }
+        removeGroupPost(id, localId)
+        setError(getErrorMessage(requestError, 'Unable to send this group post.'))
+      }
+    } catch (queueError) {
+      removeGroupPost(id, localId)
+      setError(getErrorMessage(queueError, 'Unable to save this post for sync.'))
+    } finally {
+      setIsPosting(false)
+    }
   }
 
   if (isOnline && loading && !group) return <div className="group-detail-page"><div className="course-message">Loading group...</div></div>
@@ -185,7 +231,7 @@ function GroupDetail() {
       <section className="detail-section posts-section">
         <div className="section-header"><div><h3>Group Posts</h3><p className="section-subtitle">Keep the conversation moving</p></div><span className="section-count">{posts.length}</span></div>
         {posts.length === 0 ? <div className="empty-resources">No posts yet. Start the conversation.</div> : <div className="group-posts">{posts.map((post, index) => <article key={post.id || index} className="group-post"><div className="post-avatar">{getInitials(post.author || 'User')}</div><div className="post-content"><div className="post-heading"><strong>{post.author || 'Unknown member'}</strong><span>{post.time || 'Recently'}{post.status === 'pending' && ' · Pending'}</span></div><p>{post.content || 'No content.'}</p></div></article>)}</div>}
-        <form className="post-form" onSubmit={handlePost}><input value={postText} onChange={(event) => setPostText(event.target.value)} placeholder={isMember ? 'Write a group post...' : 'Join the group to post'} aria-label="Write a group post" disabled={!isMember} /><button type="submit" aria-label="Send group post" disabled={!isMember || !postText.trim()}><Send size={17} /></button></form>
+        <form className="post-form" onSubmit={handlePost}><input value={postText} onChange={(event) => setPostText(event.target.value)} placeholder={isMember ? 'Write a group post...' : 'Join the group to post'} aria-label="Write a group post" disabled={!isMember || isPosting} /><button type="submit" aria-label="Send group post" disabled={!isMember || isPosting || !postText.trim()}><Send size={17} /></button></form>
       </section>
     </div>
   )

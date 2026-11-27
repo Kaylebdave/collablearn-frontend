@@ -61,6 +61,26 @@ const restoreQueuedItem = (item) => {
     if (!store.groups.some((group) => String(group.id) === String(localId))) {
       store.addGroup({ ...payload, id: localId }, false)
     }
+  } else if (item.type === 'CREATE_GROUP_POST') {
+    const store = useGroupStore.getState()
+    const group = store.groups.find((candidate) => String(candidate.id ?? candidate._id) === String(payload.groupId))
+    if (group && !(group.posts || []).some((post) =>
+      String(post.localId ?? post.id ?? post._id) === String(localId)
+    )) {
+      store.updateGroup({
+        ...group,
+        posts: [...(group.posts || []), {
+          ...payload,
+          id: localId,
+          localId,
+          author: payload.author || 'You',
+          time: 'Just now',
+          status: 'pending',
+          localOnly: true
+        }],
+        localChangesPending: true
+      })
+    }
   } else if (item.type === 'CREATE_REPLY') {
     const store = useDiscussionStore.getState()
     const existingReply = store.localReplies.find((reply) => String(reply.localId) === String(localId))
@@ -79,6 +99,8 @@ const updateEntityStatus = (item, status) => {
     useDiscussionStore.getState().setPostSyncStatus(localId, status)
   } else if (item.type === 'CREATE_GROUP') {
     useGroupStore.getState().setGroupSyncStatus(localId, status)
+  } else if (item.type === 'CREATE_GROUP_POST') {
+    useGroupStore.getState().setGroupPostSyncStatus(item.payload.groupId, localId, status)
   } else if (item.type === 'CREATE_REPLY') {
     useDiscussionStore.getState().setReplySyncStatus(discussionId, localId, status)
   }
@@ -107,6 +129,14 @@ const applySyncResult = (item, record, replies) => {
       ...payload,
       ...record,
       id: getRecordId(record, localId)
+    })
+  } else if (item.type === 'CREATE_GROUP_POST') {
+    useGroupStore.getState().replaceSyncedGroupPost(payload.groupId, localId, {
+      ...payload,
+      ...record,
+      id: getRecordId(record, localId),
+      status: 'synced',
+      localOnly: false
     })
   } else if (item.type === 'CREATE_REPLY') {
     const canonicalReply = {
@@ -155,7 +185,8 @@ const useSyncStore = create((set, get) => ({
         ENROLL_COURSE: 'Course Enrollment',
         CREATE_DISCUSSION: 'Discussion',
         CREATE_REPLY: 'Reply',
-        CREATE_GROUP: 'Study Group'
+        CREATE_GROUP: 'Study Group',
+        CREATE_GROUP_POST: 'Group Post'
       }[item.type],
       title: item.payload.course?.title || item.payload.course?.name || item.payload.title || item.payload.name || item.payload.content || 'Pending item'
     })),
@@ -204,7 +235,9 @@ const useSyncStore = create((set, get) => ({
             message: error?.response?.data?.message || error?.response?.data?.error || error?.message
           })
           const networkFailure = isNetworkFailure(error)
-          const status = networkFailure ? 'pending' : error?.response ? 'failed' : 'pending'
+          const status = item.type === 'CREATE_GROUP_POST' || networkFailure
+            ? 'pending'
+            : error?.response ? 'failed' : 'pending'
           updateSyncItem(item.id, {
             status,
             error: error?.response?.data?.message || error?.response?.data?.error || error?.message || 'Unable to sync this item.'

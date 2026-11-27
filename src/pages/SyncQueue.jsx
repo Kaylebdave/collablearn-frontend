@@ -70,7 +70,7 @@ function SyncQueue() {
                     <MessageSquare size={18} />
                   ) : item.label === 'Reply' ? (
                     <Reply size={18} />
-                  ) : item.label === 'Study Group' ? (
+                  ) : item.label === 'Study Group' || item.label === 'Group Post' ? (
                     <Users size={18} />
                   ) : (
                     <BookOpen size={18} />

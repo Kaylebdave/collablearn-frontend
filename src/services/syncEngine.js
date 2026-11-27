@@ -1,6 +1,6 @@
 import { createCourse, enrollInCourse } from '../api/courses'
 import { createDiscussion, createDiscussionReply } from '../api/discussions'
-import { createGroup } from '../api/groups'
+import { createGroup, createGroupPost } from '../api/groups'
 import { extractCreatedReply } from '../utils/discussionReplies'
 
 const unwrapResponse = (response, entity) =>
@@ -46,6 +46,14 @@ export const sendSyncItem = async (item) => {
     case 'CREATE_GROUP': {
       const response = await createGroup(payload)
       return { record: unwrapResponse(response, 'group'), localId }
+    }
+    case 'CREATE_GROUP_POST': {
+      const response = await createGroupPost(payload.groupId, {
+        content: payload.content,
+        userId: payload.userId
+      })
+      const record = response?.post || response?.groupPost || response?.data?.post || response?.data?.groupPost || response?.data || response
+      return { record, localId }
     }
     default:
       throw new Error(`Unsupported sync item type: ${item.type}`)

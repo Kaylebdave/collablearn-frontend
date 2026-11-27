@@ -14,3 +14,14 @@ export const createGroup = (data) =>
       'X-User-Id': data.userId
     }
   }).then((response) => response.data)
+
+export const createGroupPost = (groupId, data) =>
+  api.post(`/groups/${groupId}/posts`, {
+    content: data.content,
+    userId: data.userId
+  }, {
+    headers: {
+      'Content-Type': 'application/json',
+      'X-User-Id': data.userId
+    }
+  }).then((response) => response.data)
