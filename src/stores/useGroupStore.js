@@ -1,6 +1,83 @@
 import { create } from 'zustand'
 
 const getGroupId = (group) => group.id ?? group._id
+const GROUP_POST_CACHE_PREFIX = 'collablearn-group-posts:'
+
+const getSavedUserId = () => {
+  if (typeof localStorage === 'undefined') return null
+  try {
+    const user = JSON.parse(localStorage.getItem('collablearn_user') || 'null')
+    return user?.id ?? user?.userId ?? user?.email ?? null
+  } catch {
+    return null
+  }
+}
+
+let postCacheUserId = getSavedUserId()
+
+const getPostKeys = (post) => [post.localId, post.id, post._id]
+  .filter((key) => key != null)
+  .map(String)
+
+export const mergeGroupPosts = (...postLists) => postLists.reduce((merged, posts) => {
+  const postList = Array.isArray(posts) ? posts : []
+  postList.forEach((post) => {
+    const keys = getPostKeys(post)
+    const existingIndex = merged.findIndex((candidate) =>
+      getPostKeys(candidate).some((key) => keys.includes(key))
+    )
+    if (existingIndex < 0) {
+      merged.push(post)
+    } else {
+      const existing = merged[existingIndex]
+      const combined = { ...existing, ...post }
+      if (existing.status === 'synced' || post.status === 'synced') combined.status = 'synced'
+      if (combined.status === 'synced') delete combined.error
+      merged[existingIndex] = combined
+    }
+  })
+  return merged
+}, [])
+
+const readCachedGroupPosts = () => {
+  if (typeof localStorage === 'undefined' || postCacheUserId == null) return []
+  try {
+    const cached = JSON.parse(localStorage.getItem(`${GROUP_POST_CACHE_PREFIX}${postCacheUserId}`) || '[]')
+    return Array.isArray(cached) ? cached : []
+  } catch {
+    return []
+  }
+}
+
+const writeCachedGroupPosts = (posts) => {
+  if (typeof localStorage === 'undefined' || postCacheUserId == null) return
+  try {
+    localStorage.setItem(`${GROUP_POST_CACHE_PREFIX}${postCacheUserId}`, JSON.stringify(posts))
+  } catch {
+    // Keep in-memory posting functional if browser storage is unavailable.
+  }
+}
+
+const cacheGroupPost = (groupId, post) => {
+  if (postCacheUserId == null || post.localId == null) return
+  const cached = readCachedGroupPosts()
+  const existingIndex = cached.findIndex((entry) =>
+    String(entry.groupId) === String(groupId) && getPostKeys(entry.post).some((key) => getPostKeys(post).includes(key))
+  )
+  const entry = { groupId, post }
+  if (existingIndex < 0) cached.push(entry)
+  else cached[existingIndex] = { ...cached[existingIndex], ...entry }
+  writeCachedGroupPosts(cached)
+}
+
+const cacheGroupPosts = (groupId, posts) => {
+  const postList = Array.isArray(posts) ? posts : []
+  postList.forEach((post) => cacheGroupPost(groupId, post))
+}
+
+const getCachedPostsForGroup = (groupId) => readCachedGroupPosts()
+  .filter((entry) => String(entry.groupId) === String(groupId))
+  .map((entry) => entry.post)
 
 const sameGroup = (first, second) => {
   const firstId = getGroupId(first)
@@ -48,16 +125,74 @@ const useGroupStore = create((set) => ({
 
   resetGroups: () => set({ groups: [] }),
 
+  setPostCacheUser: (userId) => {
+    postCacheUserId = userId == null ? null : String(userId)
+    set((state) => ({
+      groups: state.groups.map((group) => ({
+        ...group,
+        posts: mergeGroupPosts(group.posts, getCachedPostsForGroup(getGroupId(group)))
+      }))
+    }))
+  },
+
+  hasSyncedGroupPost: (groupId, localId) => {
+    const group = useGroupStore.getState().groups.find((candidate) =>
+      String(candidate.id ?? candidate._id) === String(groupId)
+    )
+    const cachedPosts = getCachedPostsForGroup(groupId)
+    return [...(group?.posts || []), ...cachedPosts].some((post) =>
+      post.status === 'synced' && getPostKeys(post).includes(String(localId))
+    )
+  },
+
   setGroups: (groups) => set((state) => {
     const normalizedGroups = groups.map((group) => ({ ...group, id: group.id ?? group._id }))
     const remoteIds = new Set(normalizedGroups.map((group) => String(group.id)))
     const pendingGroups = state.groups.filter((group) => group.status !== 'synced' && !remoteIds.has(String(group.id)))
     return {
       groups: uniqueGroups([
-        ...normalizedGroups.map((group) => ({ ...group, status: 'synced', localOnly: false })),
+        ...normalizedGroups.map((group) => {
+          const existing = state.groups.find((candidate) => String(getGroupId(candidate)) === String(group.id))
+          return {
+            ...existing,
+            ...group,
+            status: 'synced',
+            localOnly: false,
+            posts: mergeGroupPosts(
+              group.posts,
+              getCachedPostsForGroup(group.id),
+              existing?.posts
+            )
+          }
+        }),
         ...pendingGroups
       ])
     }
+  }),
+
+  upsertGroup: (groupData) => set((state) => {
+    const normalizedGroup = { ...groupData, id: groupData.id ?? groupData._id }
+    const existingIndex = state.groups.findIndex((group) => String(getGroupId(group)) === String(normalizedGroup.id))
+    const existing = existingIndex < 0 ? null : state.groups[existingIndex]
+    const mergedGroup = {
+      ...existing,
+      ...normalizedGroup,
+      members: normalizedGroup.membersPending
+        ? normalizedGroup.members ?? existing?.members ?? []
+        : existing?.membersPending ? existing.members : normalizedGroup.members ?? existing?.members ?? [],
+      membersPending: normalizedGroup.membersPending ?? existing?.membersPending,
+      resources: mergePendingItems(existing?.resources, normalizedGroup.resources),
+      posts: mergeGroupPosts(
+        normalizedGroup.posts,
+        getCachedPostsForGroup(normalizedGroup.id),
+        existing?.posts
+      )
+    }
+    const groups = existingIndex < 0
+      ? [mergedGroup, ...state.groups]
+      : state.groups.map((group, index) => index === existingIndex ? mergedGroup : group)
+    mergedGroup.posts.forEach((post) => cacheGroupPost(mergedGroup.id, post))
+    return { groups: uniqueGroups(groups) }
   }),
 
   updateGroup: (updatedGroup) => set((state) => {
@@ -73,60 +208,60 @@ const useGroupStore = create((set) => ({
             : group.membersPending ? group.members : normalizedGroup.members ?? group.members ?? [],
           membersPending: normalizedGroup.membersPending ?? group.membersPending,
           resources: mergePendingItems(group.resources, normalizedGroup.resources),
-          posts: mergePendingItems(group.posts, normalizedGroup.posts)
+          posts: mergeGroupPosts(
+            normalizedGroup.posts,
+            getCachedPostsForGroup(normalizedGroup.id),
+            group.posts
+          )
         }
+      }).map((group) => {
+        cacheGroupPosts(group.id, group.posts)
+        return group
       })
     }
   }),
 
-  replaceSyncedGroupPost: (groupId, localId, serverPost) => set((state) => ({
-    groups: state.groups.map((group) => {
-      if (String(group.id ?? group._id) !== String(groupId)) return group
-      const posts = Array.isArray(group.posts) ? group.posts : []
-      const localIndex = posts.findIndex((post) =>
-        String(post.localId ?? post.id ?? post._id) === String(localId)
-      )
-      const serverId = serverPost.id ?? serverPost._id ?? localId
-      const localPost = localIndex < 0 ? {} : posts[localIndex]
-      const syncedPost = {
-        ...localPost,
-        ...serverPost,
-        id: serverId,
-        localId,
-        status: 'synced',
-        localOnly: false
-      }
-      const nextPosts = posts.filter((post) => {
-        const postId = post.id ?? post._id
-        return String(post.localId ?? postId) !== String(localId) && String(postId) !== String(serverId)
+  replaceSyncedGroupPost: (groupId, localId, serverPost) => {
+    const serverId = serverPost.id ?? serverPost._id ?? localId
+    const cachedPost = {
+      ...serverPost,
+      id: serverId,
+      localId,
+      status: 'synced',
+      localOnly: false
+    }
+    cacheGroupPost(groupId, cachedPost)
+    set((state) => ({
+      groups: state.groups.map((group) => {
+        if (String(group.id ?? group._id) !== String(groupId)) return group
+        const posts = Array.isArray(group.posts) ? group.posts : []
+        const localIndex = posts.findIndex((post) => getPostKeys(post).includes(String(localId)))
+        const localPost = localIndex < 0 ? {} : posts[localIndex]
+        const syncedPost = { ...localPost, ...cachedPost }
+          syncedPost.error = undefined
+        const nextPosts = posts.filter((post) => {
+          const keys = getPostKeys(post)
+          return !keys.includes(String(localId)) && !keys.includes(String(serverId))
+        })
+        nextPosts.splice(Math.min(localIndex < 0 ? nextPosts.length : localIndex, nextPosts.length), 0, syncedPost)
+        const nextGroup = { ...group, posts: nextPosts }
+        return { ...nextGroup, localChangesPending: hasPendingGroupChanges(nextGroup) }
       })
-      nextPosts.splice(Math.min(localIndex < 0 ? nextPosts.length : localIndex, nextPosts.length), 0, syncedPost)
-      const nextGroup = { ...group, posts: nextPosts }
-      return { ...nextGroup, localChangesPending: hasPendingGroupChanges(nextGroup) }
-    })
-  })),
+    }))
+  },
 
-  setGroupPostSyncStatus: (groupId, localId, status) => set((state) => ({
+  setGroupPostSyncStatus: (groupId, localId, status, error) => set((state) => ({
     groups: state.groups.map((group) => {
       if (String(group.id ?? group._id) !== String(groupId)) return group
       const posts = (group.posts || []).map((post) =>
-        String(post.localId ?? post.id ?? post._id) === String(localId) ? { ...post, status } : post
+        String(post.localId ?? post.id ?? post._id) === String(localId)
+          ? { ...post, status, error: error || undefined }
+          : post
       )
+      const updatedPost = posts.find((post) => String(post.localId ?? post.id ?? post._id) === String(localId))
+      if (updatedPost) cacheGroupPost(groupId, updatedPost)
       const nextGroup = { ...group, posts }
       return { ...nextGroup, localChangesPending: status === 'synced' ? hasPendingGroupChanges(nextGroup) : true }
-    })
-  })),
-
-  removeGroupPost: (groupId, localId) => set((state) => ({
-    groups: state.groups.map((group) => {
-      if (String(group.id ?? group._id) !== String(groupId)) return group
-      const nextGroup = {
-        ...group,
-        posts: (group.posts || []).filter((post) =>
-          String(post.localId ?? post.id ?? post._id) !== String(localId)
-        )
-      }
-      return { ...nextGroup, localChangesPending: hasPendingGroupChanges(nextGroup) }
     })
   })),
 

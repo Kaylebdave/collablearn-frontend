@@ -39,6 +39,7 @@ const useAuthStore = create((set, get) => ({
 
     const token = authToken ?? userData.token ?? userData.accessToken ?? (isDifferentUser ? null : get().token)
     setSyncQueueUser(getUserKey(user))
+    useGroupStore.getState().setPostCacheUser(getUserKey(user))
     set({ user, token, isAuthenticated: true, justSignedUp })
     localStorage.setItem('collablearn_user', JSON.stringify(user))
     if (token) localStorage.setItem('collablearn_token', token)
@@ -94,6 +95,7 @@ const useAuthStore = create((set, get) => ({
       const user = JSON.parse(savedUser)
       const token = localStorage.getItem('collablearn_token')
       setSyncQueueUser(getUserKey(user))
+      useGroupStore.getState().setPostCacheUser(getUserKey(user))
       set({
         user,
         token,

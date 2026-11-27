@@ -16,7 +16,7 @@ import {
 import { createGroupPost, getGroupById } from '../api/groups'
 import useAuthStore from '../stores/useAuthStore'
 import useConnectivityStore from '../stores/useConnectivityStore'
-import useGroupStore from '../stores/useGroupStore'
+import useGroupStore, { mergeGroupPosts } from '../stores/useGroupStore'
 import useSyncStore from '../stores/useSyncStore'
 import { isNetworkFailure } from '../services/syncEngine'
 import './GroupDetail.css'
@@ -53,9 +53,10 @@ function GroupDetail() {
   const isOnline = connectivityOnline || (typeof navigator !== 'undefined' && navigator.onLine)
   const groups = useGroupStore((state) => state.groups) || []
   const updateGroup = useGroupStore((state) => state.updateGroup)
+  const upsertGroup = useGroupStore((state) => state.upsertGroup)
   const replaceSyncedGroupPost = useGroupStore((state) => state.replaceSyncedGroupPost)
-  const removeGroupPost = useGroupStore((state) => state.removeGroupPost)
   const enqueue = useSyncStore((state) => state.enqueue)
+  const queue = useSyncStore((state) => state.queue)
   const restoreQueuedItems = useSyncStore((state) => state.restoreQueuedItems)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -69,7 +70,10 @@ function GroupDetail() {
   const currentUserName = user?.name?.trim() || ''
   const isMember = members.some((member) => member.name.toLowerCase() === currentUserName.toLowerCase())
   const resources = group && Array.isArray(group.resources) ? group.resources : []
-  const posts = group && Array.isArray(group.posts) ? group.posts : []
+  const posts = mergeGroupPosts(group?.posts)
+  const hasQueuedGroupPosts = queue.some((item) =>
+    item.type === 'CREATE_GROUP_POST' && String(item.payload.groupId) === String(id) && item.status !== 'synced'
+  )
   const memberCount = members.length || Number(group?.membersCount ?? group?.memberCount) || 0
   const resourceCount = resources.length || Number(group?.resourcesCount) || 0
 
@@ -85,7 +89,7 @@ function GroupDetail() {
           const remoteGroup = getGroup(response)
           if (!remoteGroup || typeof remoteGroup !== 'object') throw new Error('Invalid group response')
           if (active) {
-            updateGroup(remoteGroup)
+            upsertGroup(remoteGroup)
             restoreQueuedItems()
           }
         })
@@ -101,7 +105,7 @@ function GroupDetail() {
         })
     })
     return () => { active = false }
-  }, [id, isOnline, restoreQueuedItems, updateGroup])
+  }, [id, isOnline, restoreQueuedItems, upsertGroup])
 
   const updateLocalGroup = (changes) => {
     if (!group) return
@@ -184,12 +188,14 @@ function GroupDetail() {
           enqueue('CREATE_GROUP_POST', payload, localId)
           return
         }
-        removeGroupPost(id, localId)
-        setError(getErrorMessage(requestError, 'Unable to send this group post.'))
+        const message = getErrorMessage(requestError, 'Unable to send this group post.')
+        useGroupStore.getState().setGroupPostSyncStatus(id, localId, 'failed', message)
+        setError(message)
       }
     } catch (queueError) {
-      removeGroupPost(id, localId)
-      setError(getErrorMessage(queueError, 'Unable to save this post for sync.'))
+      const message = getErrorMessage(queueError, 'Unable to save this post for sync.')
+      useGroupStore.getState().setGroupPostSyncStatus(id, localId, 'failed', message)
+      setError(message)
     } finally {
       setIsPosting(false)
     }
@@ -208,7 +214,7 @@ function GroupDetail() {
       <section className="group-hero">
         <div className="hero-icon"><Users size={28} /></div>
         <div className="hero-content">
-          <div className="hero-top"><span className="group-course">{group.course || 'Course not specified'}</span>{['pending', 'syncing', 'failed'].includes(group.status) && <span className="pending-badge"><Clock size={12} />{group.status === 'pending' ? 'Pending sync' : group.status === 'syncing' ? 'Syncing' : 'Sync failed'}</span>}{group.localChangesPending && <span className="local-change-badge">Local changes</span>}</div>
+          <div className="hero-top"><span className="group-course">{group.course || 'Course not specified'}</span>{['pending', 'syncing', 'failed'].includes(group.status) && <span className="pending-badge"><Clock size={12} />{group.status === 'pending' ? 'Pending sync' : group.status === 'syncing' ? 'Syncing' : 'Sync failed'}</span>}{hasQueuedGroupPosts && <span className="local-change-badge">Local changes</span>}</div>
           <h2>{group.name || 'Untitled group'}</h2>
           <div className="hero-stats"><span><Users size={14} />{memberCount} members</span><span><FileText size={14} />{resourceCount} resources</span></div>
         </div>
@@ -230,7 +236,7 @@ function GroupDetail() {
 
       <section className="detail-section posts-section">
         <div className="section-header"><div><h3>Group Posts</h3><p className="section-subtitle">Keep the conversation moving</p></div><span className="section-count">{posts.length}</span></div>
-        {posts.length === 0 ? <div className="empty-resources">No posts yet. Start the conversation.</div> : <div className="group-posts">{posts.map((post, index) => <article key={post.id || index} className="group-post"><div className="post-avatar">{getInitials(post.author || 'User')}</div><div className="post-content"><div className="post-heading"><strong>{post.author || 'Unknown member'}</strong><span>{post.time || 'Recently'}{post.status === 'pending' && ' · Pending'}</span></div><p>{post.content || 'No content.'}</p></div></article>)}</div>}
+        {posts.length === 0 ? <div className="empty-resources">No posts yet. Start the conversation.</div> : <div className="group-posts">{posts.map((post, index) => <article key={post.localId || post.id || post._id || index} className="group-post"><div className="post-avatar">{getInitials(post.author || 'User')}</div><div className="post-content"><div className="post-heading"><strong>{post.author || 'Unknown member'}</strong><span>{post.time || 'Recently'}{post.status === 'pending' && ' · Pending'}{post.status === 'failed' && ' · Failed'}</span></div><p>{post.content || 'No content.'}</p>{post.error && <p className="post-error">{post.error}</p>}</div></article>)}</div>}
         <form className="post-form" onSubmit={handlePost}><input value={postText} onChange={(event) => setPostText(event.target.value)} placeholder={isMember ? 'Write a group post...' : 'Join the group to post'} aria-label="Write a group post" disabled={!isMember || isPosting} /><button type="submit" aria-label="Send group post" disabled={!isMember || isPosting || !postText.trim()}><Send size={17} /></button></form>
       </section>
     </div>

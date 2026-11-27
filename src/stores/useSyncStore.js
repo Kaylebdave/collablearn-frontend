@@ -64,6 +64,7 @@ const restoreQueuedItem = (item) => {
   } else if (item.type === 'CREATE_GROUP_POST') {
     const store = useGroupStore.getState()
     const group = store.groups.find((candidate) => String(candidate.id ?? candidate._id) === String(payload.groupId))
+    if (store.hasSyncedGroupPost(payload.groupId, localId)) return
     if (group && !(group.posts || []).some((post) =>
       String(post.localId ?? post.id ?? post._id) === String(localId)
     )) {
@@ -75,11 +76,14 @@ const restoreQueuedItem = (item) => {
           localId,
           author: payload.author || 'You',
           time: 'Just now',
-          status: 'pending',
+          status: item.status === 'failed' ? 'failed' : 'pending',
+          error: item.status === 'failed' ? item.error : undefined,
           localOnly: true
         }],
         localChangesPending: true
       })
+    } else if (group) {
+      store.setGroupPostSyncStatus(payload.groupId, localId, item.status || 'pending', item.error)
     }
   } else if (item.type === 'CREATE_REPLY') {
     const store = useDiscussionStore.getState()
@@ -91,7 +95,7 @@ const restoreQueuedItem = (item) => {
   }
 }
 
-const updateEntityStatus = (item, status) => {
+const updateEntityStatus = (item, status, error) => {
   const { localId, discussionId } = item.payload
   if (['CREATE_COURSE', 'ENROLL_COURSE'].includes(item.type)) {
     useCourseStore.getState().setCourseSyncStatus(localId, status)
@@ -100,7 +104,7 @@ const updateEntityStatus = (item, status) => {
   } else if (item.type === 'CREATE_GROUP') {
     useGroupStore.getState().setGroupSyncStatus(localId, status)
   } else if (item.type === 'CREATE_GROUP_POST') {
-    useGroupStore.getState().setGroupPostSyncStatus(item.payload.groupId, localId, status)
+    useGroupStore.getState().setGroupPostSyncStatus(item.payload.groupId, localId, status, error)
   } else if (item.type === 'CREATE_REPLY') {
     useDiscussionStore.getState().setReplySyncStatus(discussionId, localId, status)
   }
@@ -215,6 +219,13 @@ const useSyncStore = create((set, get) => ({
             continue
           }
         }
+        if (item.type === 'CREATE_GROUP_POST') {
+          if (useGroupStore.getState().hasSyncedGroupPost(item.payload.groupId, item.payload.localId)) {
+            removeSyncItem(item.id)
+            set({ queue: readSyncQueue() })
+            continue
+          }
+        }
 
         updateSyncItem(item.id, { status: 'syncing', error: undefined })
         set({ queue: readSyncQueue() })
@@ -235,14 +246,13 @@ const useSyncStore = create((set, get) => ({
             message: error?.response?.data?.message || error?.response?.data?.error || error?.message
           })
           const networkFailure = isNetworkFailure(error)
-          const status = item.type === 'CREATE_GROUP_POST' || networkFailure
-            ? 'pending'
-            : error?.response ? 'failed' : 'pending'
+          const status = networkFailure ? 'pending' : error?.response ? 'failed' : 'pending'
+          const errorMessage = error?.response?.data?.message || error?.response?.data?.error || error?.message || 'Unable to sync this item.'
           updateSyncItem(item.id, {
             status,
-            error: error?.response?.data?.message || error?.response?.data?.error || error?.message || 'Unable to sync this item.'
+            error: errorMessage
           })
-          updateEntityStatus(item, status)
+          updateEntityStatus(item, status, errorMessage)
           set({ queue: readSyncQueue() })
           if (networkFailure) break
           continue
